@@ -46,6 +46,29 @@ pub fn db_path() -> PathBuf {
     active_data_dir().join("launcher.db")
 }
 
+/// Resolves a stored snapshot `zip_path` (either portable relative path like
+/// "12345/20260401_120000.zip" or a legacy absolute path) against the active Vault directory.
+pub fn resolve_snapshot_path(stored_path: &str) -> PathBuf {
+    let p = Path::new(stored_path);
+    if p.is_absolute() {
+        if p.exists() {
+            return p.to_path_buf();
+        }
+        // Fallback for legacy absolute paths after moving the Vault folder
+        if let (Some(file_name), Some(parent_name)) = (
+            p.file_name(),
+            p.parent().and_then(|parent| parent.file_name()),
+        ) {
+            let migrated = saves_dir().join(parent_name).join(file_name);
+            if migrated.exists() {
+                return migrated;
+            }
+        }
+        return p.to_path_buf();
+    }
+    saves_dir().join(p)
+}
+
 pub fn ensure_directories() -> Result<(), String> {
     fs::create_dir_all(default_app_dir()).map_err(|e| e.to_string())?;
     let data_dir = active_data_dir();
@@ -86,17 +109,52 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// Switches the active data directory, creates Vault/, and copies launcher.db if needed.
+fn copy_dir_missing(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_missing(&src_path, &dst_path)?;
+        } else if src_path.is_file() && !dst_path.exists() {
+            fs::copy(&src_path, &dst_path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// Switches the active data directory, creates Vault/, and migrates launcher.db + Vault snapshots.
 pub fn update_data_dir(new_dir: &str) -> Result<AppSettings, String> {
+    let old_data_dir = active_data_dir();
     let old_db = db_path();
+    let old_vault = saves_dir();
     let new_path = Path::new(new_dir);
+    let new_vault = new_path.join("Vault");
 
     fs::create_dir_all(new_path).map_err(|e| e.to_string())?;
-    fs::create_dir_all(new_path.join("Vault")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&new_vault).map_err(|e| e.to_string())?;
 
-    let new_db = new_path.join("launcher.db");
-    if old_db.exists() && !new_db.exists() {
-        let _ = fs::copy(&old_db, &new_db);
+    if !same_dir(&old_data_dir, new_path) {
+        let new_db = new_path.join("launcher.db");
+        if old_db.exists() && !new_db.exists() {
+            fs::copy(&old_db, &new_db).map_err(|e| e.to_string())?;
+        }
+        copy_dir_missing(&old_vault, &new_vault)?;
     }
 
     let mut settings = load_or_create_settings()?;

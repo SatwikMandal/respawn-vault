@@ -137,7 +137,7 @@ pub fn detect_game(install_dir: &Path) -> DetectionResult {
         )
     });
 
-    // 1. Try emulator-specific path first — only if it actually exists on disk
+    // 1. Existing emulator-specific save folder on disk
     let mut detected_save_path = resolve_emulator_save_path(&emulator_type, &final_app_id)
         .filter(|p| p.exists());
 
@@ -145,7 +145,11 @@ pub fn detect_game(install_dir: &Path) -> DetectionResult {
     if detected_save_path.is_none() {
         detected_save_path = find_common_save_folder(folder_name);
     }
-    
+
+    // 3. Fallback for fresh installs: expected emulator save path even if not created yet
+    if detected_save_path.is_none() {
+        detected_save_path = resolve_emulator_save_path(&emulator_type, &final_app_id);
+    }
 
     DetectionResult {
         app_id: final_app_id,
@@ -174,6 +178,21 @@ pub fn resolve_emulator_save_path(emulator_type: &str, app_id: &str) -> Option<P
         "Epic (Nemirtingas)" => Some(roaming.join("NemirtingasEpicEmu").join(app_id)),
         _ => None,
     }
+}
+
+/// Returns true if `path` matches the default save directory for `emulator_type` + `app_id`.
+pub fn is_emulator_save_path(path: &str, emulator_type: &str, app_id: &str) -> bool {
+    let Some(expected) = resolve_emulator_save_path(emulator_type, app_id) else {
+        return false;
+    };
+    normalize_path_str(path) == normalize_path_str(&expected.to_string_lossy())
+}
+
+fn normalize_path_str(p: &str) -> String {
+    p.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 /// Searches standard Windows save directories for a folder matching the game's name.
@@ -234,7 +253,7 @@ fn find_common_save_folder(game_name: &str) -> Option<PathBuf> {
                     if candidate_norm == target_norm
                         || target_norm.contains(&candidate_norm)
                         || (target_norm.len() >= 6 && candidate_norm.contains(&target_norm))
-{
+                    {
                         let settings_sub = path.join("settings");
                         if settings_sub.is_dir() {
                             return Some(settings_sub);

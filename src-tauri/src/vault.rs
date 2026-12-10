@@ -1,5 +1,5 @@
 use crate::{config, db};
-use chrono::Local;
+use chrono::{DateTime, Duration, Local, NaiveDateTime};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io;
@@ -7,6 +7,46 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    NoSnapshot,
+    UpToDate,
+    Restored,
+    LocalNewerBackedUp,
+}
+
+/// Returns true if `dir` exists and contains at least one file.
+fn dir_has_files(dir: &Path) -> bool {
+    if !dir.exists() {
+        return false;
+    }
+    WalkDir::new(dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|e| e.path().is_file())
+}
+
+/// Returns the most recent file modification timestamp inside `dir` as local NaiveDateTime.
+fn latest_file_mtime_local(dir: &Path) -> Option<NaiveDateTime> {
+    let mut newest: Option<NaiveDateTime> = None;
+    for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
+        if !entry.path().is_file() {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                let dt: DateTime<Local> = modified.into();
+                let naive = dt.naive_local();
+                newest = Some(match newest {
+                    Some(prev) if prev >= naive => prev,
+                    _ => naive,
+                });
+            }
+        }
+    }
+    newest
+}
 
 /// Computes a deterministic SHA-256 hash of all files inside a save directory.
 pub fn hash_directory(dir: &Path) -> Result<String, String> {
@@ -38,7 +78,7 @@ pub fn hash_directory(dir: &Path) -> Result<String, String> {
 /// Zips the game's save folder into the independent Vault if anything changed.
 /// Returns Ok(Some(zip_path)) if a new snapshot was created, or Ok(None) if skipped.
 pub fn backup_save(app_id: &str, save_dir: &Path) -> Result<Option<String>, String> {
-    if !save_dir.exists() {
+    if !dir_has_files(save_dir) {
         return Ok(None);
     }
 
@@ -54,7 +94,8 @@ pub fn backup_save(app_id: &str, save_dir: &Path) -> Result<Option<String>, Stri
     fs::create_dir_all(&game_vault_dir).map_err(|e| e.to_string())?;
 
     let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let zip_path = game_vault_dir.join(format!("{}.zip", timestamp));
+    let rel_zip_path = format!("{}/{}.zip", app_id, timestamp);
+    let zip_path = config::saves_dir().join(&rel_zip_path);
 
     let zip_file = File::create(&zip_path).map_err(|e| e.to_string())?;
     let mut writer = ZipWriter::new(zip_file);
@@ -79,38 +120,49 @@ pub fn backup_save(app_id: &str, save_dir: &Path) -> Result<Option<String>, Stri
 
     writer.finish().map_err(|e| e.to_string())?;
 
-    let zip_path_str = zip_path.to_string_lossy().to_string();
-    db::add_snapshot(app_id, &zip_path_str, &current_hash)?;
+    db::add_snapshot(app_id, &rel_zip_path, &current_hash)?;
     db::prune_old_snapshots(app_id, config::MAX_SNAPSHOTS_PER_GAME)?;
 
-    Ok(Some(zip_path_str))
+    Ok(Some(zip_path.to_string_lossy().to_string()))
 }
 
-/// Restores the latest Vault snapshot into the target emulator's save directory.
-/// Returns Ok(true) if restored, Ok(false) if no snapshot exists or already up to date.
-pub fn restore_latest_save(app_id: &str, target_save_dir: &Path) -> Result<bool, String> {
+/// Restores the latest Vault snapshot into the target save directory unless local files are
+/// already up to date or strictly newer than the latest snapshot (in which case the newer local
+/// save is backed up instead of overwritten).
+pub fn restore_latest_save(app_id: &str, target_save_dir: &Path) -> Result<RestoreOutcome, String> {
     let latest = match db::get_latest_snapshot(app_id)? {
         Some(s) => s,
-        None => return Ok(false),
+        None => return Ok(RestoreOutcome::NoSnapshot),
     };
 
-    let zip_path = Path::new(&latest.zip_path);
+    let zip_path = config::resolve_snapshot_path(&latest.zip_path);
     if !zip_path.exists() {
-        return Ok(false);
+        return Ok(RestoreOutcome::NoSnapshot);
     }
 
-    // Skip restore if local save folder already matches the latest snapshot
-    if target_save_dir.exists() {
+    if dir_has_files(target_save_dir) {
+        // 1. Skip restore if local save folder already matches the latest snapshot
         if let Ok(local_hash) = hash_directory(target_save_dir) {
             if local_hash == latest.save_hash {
-                return Ok(false);
+                return Ok(RestoreOutcome::UpToDate);
+            }
+        }
+
+        // 2. Protect newer local saves (e.g. played outside Respawn) from being overwritten
+        if let (Ok(snapshot_dt), Some(local_dt)) = (
+            NaiveDateTime::parse_from_str(&latest.created_at, "%Y-%m-%dT%H:%M:%S"),
+            latest_file_mtime_local(target_save_dir),
+        ) {
+            if local_dt > snapshot_dt + Duration::seconds(2) {
+                let _ = backup_save(app_id, target_save_dir)?;
+                return Ok(RestoreOutcome::LocalNewerBackedUp);
             }
         }
     }
 
     fs::create_dir_all(target_save_dir).map_err(|e| e.to_string())?;
 
-    let zip_file = File::open(zip_path).map_err(|e| e.to_string())?;
+    let zip_file = File::open(&zip_path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(zip_file).map_err(|e| e.to_string())?;
 
     for i in 0..archive.len() {
@@ -132,5 +184,5 @@ pub fn restore_latest_save(app_id: &str, target_save_dir: &Path) -> Result<bool,
         }
     }
 
-    Ok(true)
+    Ok(RestoreOutcome::Restored)
 }

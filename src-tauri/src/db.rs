@@ -3,7 +3,6 @@ use chrono::Local;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Game {
@@ -68,7 +67,7 @@ pub fn upsert_game(game: &Game) -> Result<(), String> {
             exe_path = excluded.exe_path,
             install_dir = excluded.install_dir,
             emulator_type = excluded.emulator_type,
-            custom_save_path = COALESCE(excluded.custom_save_path, games.custom_save_path)
+            custom_save_path = excluded.custom_save_path
         ",
         params![
             game.app_id,
@@ -137,8 +136,9 @@ pub fn prune_old_snapshots(app_id: &str, keep: usize) -> Result<(), String> {
         .collect();
 
     for (id, zip_path) in rows.into_iter().skip(keep) {
-        if Path::new(&zip_path).exists() {
-            let _ = fs::remove_file(&zip_path);
+        let resolved = config::resolve_snapshot_path(&zip_path);
+        if resolved.exists() {
+            let _ = fs::remove_file(&resolved);
         }
         conn.execute("DELETE FROM snapshots WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
@@ -214,6 +214,7 @@ pub fn get_latest_snapshot(app_id: &str) -> Result<Option<Snapshot>, String> {
         None => Ok(None),
     }
 }
+
 pub fn delete_game(app_id: &str) -> Result<(), String> {
     let conn = get_conn()?;
     conn.execute("DELETE FROM games WHERE app_id = ?1", params![app_id])

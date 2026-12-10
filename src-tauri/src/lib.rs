@@ -21,7 +21,15 @@ fn set_data_dir(new_dir: String) -> Result<config::AppSettings, String> {
 
 #[tauri::command]
 fn get_games() -> Result<Vec<db::Game>, String> {
-    db::list_games()
+    let mut games = db::list_games()?;
+    for game in &mut games {
+        if game.custom_save_path.is_none() {
+            game.custom_save_path =
+                detector::resolve_emulator_save_path(&game.emulator_type, &game.app_id)
+                    .map(|p| p.to_string_lossy().to_string());
+        }
+    }
+    Ok(games)
 }
 
 #[tauri::command]
@@ -40,6 +48,27 @@ fn add_game(
         println!("[RespawnVault] {}", msg);
     }
 
+    let existing = db::get_game(&detected.app_id)?;
+
+    let resolved_save_path = if custom_save_path.is_some() {
+        custom_save_path
+    } else if let Some(ref old) = existing {
+        let emulator_changed = old.emulator_type != detected.emulator_type;
+        let old_was_emulator_path = old
+            .custom_save_path
+            .as_deref()
+            .map(|p| detector::is_emulator_save_path(p, &old.emulator_type, &old.app_id))
+            .unwrap_or(false);
+
+        if emulator_changed && old_was_emulator_path {
+            detected.detected_save_path
+        } else {
+            old.custom_save_path.clone().or(detected.detected_save_path)
+        }
+    } else {
+        detected.detected_save_path
+    };
+
     let name = custom_name.unwrap_or_else(|| {
         install_dir
             .file_name()
@@ -56,7 +85,7 @@ fn add_game(
         exe_path,
         install_dir: install_dir_str,
         emulator_type: detected.emulator_type,
-        custom_save_path: custom_save_path.or(detected.detected_save_path),
+        custom_save_path: resolved_save_path,
         last_played: None,
     };
 

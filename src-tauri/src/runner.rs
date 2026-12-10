@@ -8,7 +8,7 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 
 /// Full launch lifecycle:
 /// 1. Patch crack SteamID
-/// 2. Restore latest Vault save if missing/outdated
+/// 2. Restore latest Vault save if missing/outdated (without clobbering newer local saves)
 /// 3. Launch the game and watch the full process tree + install directory
 /// 4. Backup new save progress into the Vault once all game processes exit
 pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
@@ -30,10 +30,19 @@ pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
         .map(PathBuf::from)
         .or_else(|| detector::resolve_emulator_save_path(&game.emulator_type, &game.app_id));
 
-    // 2. Pre-launch restore (handles fresh reinstalls & new cracks)
+    // 2. Pre-launch restore (handles fresh reinstalls & new cracks safely)
     if let Some(ref dir) = save_dir {
-        if vault::restore_latest_save(&game.app_id, dir)? {
-            println!("[RespawnVault] Restored latest save into {:?}", dir);
+        match vault::restore_latest_save(&game.app_id, dir)? {
+            vault::RestoreOutcome::Restored => {
+                println!("[RespawnVault] Restored latest save into {:?}", dir);
+            }
+            vault::RestoreOutcome::LocalNewerBackedUp => {
+                println!(
+                    "[RespawnVault] Local save in {:?} is newer than Vault; backed up local save instead of overwriting.",
+                    dir
+                );
+            }
+            vault::RestoreOutcome::UpToDate | vault::RestoreOutcome::NoSnapshot => {}
         }
     }
 
