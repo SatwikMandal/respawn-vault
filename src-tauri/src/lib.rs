@@ -3,6 +3,7 @@ mod db;
 mod detector;
 mod patcher;
 mod runner;
+mod tracker;
 mod vault;
 
 use std::path::{Path, PathBuf};
@@ -90,6 +91,32 @@ fn add_game(
     };
 
     db::upsert_game(&game)?;
+
+    // Legacy Save Hunter: if Vault has no snapshots yet and the current save folder is empty,
+    // check other emulator folders for leftover saves from an older crack and import them.
+    let has_snapshot = db::get_latest_snapshot(&game.app_id)?.is_some();
+    let current_has_files = game
+        .custom_save_path
+        .as_deref()
+        .map(|p| detector::dir_has_files(Path::new(p)))
+        .unwrap_or(false);
+
+    if !has_snapshot && !current_has_files {
+        if let Some((legacy_emu, legacy_dir)) =
+            detector::find_legacy_emulator_saves(&game.app_id, &game.emulator_type)
+        {
+            if let Ok(Some(_)) = vault::backup_save(&game.app_id, &legacy_dir) {
+                println!(
+                    "[RespawnVault] Imported legacy {} saves from {:?} into Vault!",
+                    legacy_emu, legacy_dir
+                );
+                if let Some(ref target_str) = game.custom_save_path {
+                    let _ = vault::restore_latest_save(&game.app_id, Path::new(target_str));
+                }
+            }
+        }
+    }
+
     Ok(game)
 }
 

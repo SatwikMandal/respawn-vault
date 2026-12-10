@@ -1,16 +1,16 @@
-use crate::{config, db, detector, patcher, vault};
+use crate::{config, db, detector, patcher, tracker, vault};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 /// Full launch lifecycle:
 /// 1. Patch crack SteamID
 /// 2. Restore latest Vault save if missing/outdated (without clobbering newer local saves)
 /// 3. Launch the game and watch the full process tree + install directory
-/// 4. Backup new save progress into the Vault once all game processes exit
+/// 4. Auto-discover save folder on exit if missing/unused, then backup into the Vault
 pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
     let game = db::get_game(app_id)?
         .ok_or_else(|| format!("Game '{}' not found in library.", app_id))?;
@@ -46,6 +46,11 @@ pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
         }
     }
 
+    // Record session start right before launch for runtime save-folder discovery
+    let session_start = SystemTime::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+
     // 3. Launch the game executable
     println!("[RespawnVault] Launching: {}", game.exe_path);
     let mut child = Command::new(&game.exe_path)
@@ -60,11 +65,41 @@ pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
     wait_for_game_exit(&mut child, initial_pid, install_dir)?;
     println!("[RespawnVault] Game closed: {}", game.name);
 
-    // 4. Post-exit backup
-    if let Some(ref dir) = save_dir {
+    // 4. Post-exit runtime save discovery (if no save folder was set or expected folder was never created)
+    let mut active_save_dir = save_dir;
+    let mut auto_detected = false;
+
+    let needs_discovery = match active_save_dir {
+        None => true,
+        Some(ref dir) => !dir.exists(),
+    };
+
+    if needs_discovery {
+        if let Some(found_dir) =
+            tracker::discover_save_folder(&game.name, &game.app_id, install_dir, session_start)
+        {
+            let found_str = found_dir.to_string_lossy().to_string();
+            println!(
+                "[RespawnVault] Runtime tracker discovered save folder: {}",
+                found_str
+            );
+            let _ = db::update_game_meta(&game.app_id, &game.name, Some(found_str));
+            active_save_dir = Some(found_dir);
+            auto_detected = true;
+        }
+    }
+
+    // 5. Post-exit backup
+    if let Some(ref dir) = active_save_dir {
         match vault::backup_save(&game.app_id, dir)? {
             Some(zip_path) => {
                 println!("[RespawnVault] Backed up save to {}", zip_path);
+                if auto_detected {
+                    return Ok(format!(
+                        "Session ended. Auto-detected save folder and backed up saves for {}.",
+                        game.name
+                    ));
+                }
                 return Ok(format!("Session ended. Save backed up for {}.", game.name));
             }
             None => {

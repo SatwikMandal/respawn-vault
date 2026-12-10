@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +187,84 @@ pub fn is_emulator_save_path(path: &str, emulator_type: &str, app_id: &str) -> b
         return false;
     };
     normalize_path_str(path) == normalize_path_str(&expected.to_string_lossy())
+}
+
+/// Returns true if `dir` exists and contains at least one file.
+pub fn dir_has_files(dir: &Path) -> bool {
+    newest_file_mtime(dir).is_some()
+}
+
+/// Scans all known emulator save directories for leftover saves matching `app_id`
+/// from a different crack/emulator, returning the most recently modified match.
+pub fn find_legacy_emulator_saves(app_id: &str, current_emulator: &str) -> Option<(String, PathBuf)> {
+    if app_id.starts_with("custom_") {
+        return None;
+    }
+
+    let roaming = dirs::config_dir();
+    let docs = dirs::document_dir();
+    let public_docs = PathBuf::from(r"C:\Users\Public\Documents");
+
+    let mut candidates: Vec<(&str, PathBuf)> = vec![
+        ("RUNE", public_docs.join("Steam").join("RUNE").join(app_id)),
+        ("CODEX", public_docs.join("Steam").join("CODEX").join(app_id)),
+        ("OnlineFix", public_docs.join("OnlineFix").join(app_id)),
+    ];
+
+    if let Some(ref r) = roaming {
+        candidates.push(("Goldberg", r.join("Goldberg SteamEmu Saves").join(app_id)));
+        candidates.push(("Goldberg (GSE)", r.join("GSE Saves").join(app_id)));
+        candidates.push(("EMPRESS", r.join("EMPRESS").join(app_id)));
+        candidates.push(("FLT", r.join("FLT").join(app_id)));
+        candidates.push(("Epic (Nemirtingas)", r.join("NemirtingasEpicEmu").join(app_id)));
+    }
+
+    if let Some(ref d) = docs {
+        candidates.push(("CPY", d.join("CPY_SAVES").join("CPY").join(app_id)));
+    }
+
+    let current_path = resolve_emulator_save_path(current_emulator, app_id)
+        .map(|p| normalize_path_str(&p.to_string_lossy()));
+
+    let mut best: Option<(SystemTime, String, PathBuf)> = None;
+
+    for (emu_name, path) in candidates {
+        if let Some(ref cur) = current_path {
+            if normalize_path_str(&path.to_string_lossy()) == *cur {
+                continue;
+            }
+        }
+
+        if let Some(mtime) = newest_file_mtime(&path) {
+            let is_newer = best.as_ref().map(|(prev, _, _)| mtime > *prev).unwrap_or(true);
+            if is_newer {
+                best = Some((mtime, emu_name.to_string(), path));
+            }
+        }
+    }
+
+    best.map(|(_, emu, path)| (emu, path))
+}
+
+fn newest_file_mtime(dir: &Path) -> Option<SystemTime> {
+    if !dir.exists() {
+        return None;
+    }
+    let mut newest: Option<SystemTime> = None;
+    for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
+        if !entry.path().is_file() {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                newest = Some(match newest {
+                    Some(prev) if prev >= modified => prev,
+                    _ => modified,
+                });
+            }
+        }
+    }
+    newest
 }
 
 fn normalize_path_str(p: &str) -> String {
