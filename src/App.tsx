@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  Upload,
 } from "lucide-react";
 import "./App.css";
 
@@ -147,6 +148,26 @@ function App() {
       showToast(msg);
     } catch (err) {
       showToast(`${err}`);
+    }
+  }
+
+  async function handleImportSave(game: Game) {
+    const sourceDir = await open({
+      directory: true,
+      multiple: false,
+      title: `Select Existing Save Folder for ${game.name}`,
+    });
+    if (typeof sourceDir !== "string") return;
+
+    try {
+      const msg = await invoke<string>("import_save", {
+        appId: game.app_id,
+        sourceDir,
+      });
+      showToast(msg);
+      await loadAll();
+    } catch (err) {
+      showToast(`Import failed: ${err}`);
     }
   }
 
@@ -307,6 +328,13 @@ function App() {
                     </button>
                     <button
                       className="btn-mini"
+                      title="Import existing save folder"
+                      onClick={() => handleImportSave(game)}
+                    >
+                      <Upload size={15} />
+                    </button>
+                    <button
+                      className="btn-mini"
                       title="Edit name & save folder"
                       onClick={() => openEditModal(game)}
                     >
@@ -349,6 +377,10 @@ function App() {
             <div className="field">
               <label>Universal SteamID64 (Cross-Crack Identity)</label>
               <input type="text" readOnly value={settings?.steam_id_64 ?? ""} />
+            </div>
+            <div className="field">
+              <label>Universal UplayID (Ubisoft Cracks)</label>
+              <input type="text" readOnly value={settings?.uplay_id ?? ""} />
             </div>
           </div>
         </div>

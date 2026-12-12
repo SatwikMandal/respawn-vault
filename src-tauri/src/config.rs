@@ -9,11 +9,24 @@ fn default_data_dir_str() -> String {
     default_app_dir().to_string_lossy().to_string()
 }
 
+fn generate_uplay_id() -> String {
+    let mut rng = rand::thread_rng();
+    let a: u32 = rng.gen_range(0..=u32::MAX);
+    let b: u16 = rng.gen_range(0..=u16::MAX);
+    let c: u16 = (rng.gen_range(0..=u16::MAX) & 0x0fff) | 0x4000;
+    let d: u16 = (rng.gen_range(0..=u16::MAX) & 0x3fff) | 0x8000;
+    let e1: u16 = rng.gen_range(0..=u16::MAX);
+    let e2: u32 = rng.gen_range(0..=u32::MAX);
+    format!("{:08x}-{:04x}-{:04x}-{:04x}-{:04x}{:08x}", a, b, c, d, e1, e2)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub username: String,
     pub account_id: String,
     pub steam_id_64: String,
+    #[serde(default = "generate_uplay_id")]
+    pub uplay_id: String,
     #[serde(default = "default_data_dir_str")]
     pub data_dir: String,
 }
@@ -84,6 +97,9 @@ pub fn load_or_create_settings() -> Result<AppSettings, String> {
     if path.exists() {
         let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let settings: AppSettings = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+        if !content.contains("uplay_id") {
+            let _ = save_settings(&settings);
+        }
         return Ok(settings);
     }
 
@@ -95,9 +111,11 @@ pub fn load_or_create_settings() -> Result<AppSettings, String> {
         username: "Player".to_string(),
         account_id: account_id.to_string(),
         steam_id_64: steam_id_64.to_string(),
+        uplay_id: generate_uplay_id(),
         data_dir: default_data_dir_str(),
     };
 
+    
     save_settings(&settings)?;
     Ok(settings)
 }

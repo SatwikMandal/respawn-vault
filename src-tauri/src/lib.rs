@@ -156,6 +156,40 @@ async fn backup_now(app_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn import_save(app_id: String, source_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = db::get_game(&app_id)?
+            .ok_or_else(|| "Game not found.".to_string())?;
+
+        let target_dir = game
+            .custom_save_path
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| detector::resolve_emulator_save_path(&game.emulator_type, &game.app_id));
+
+        let restored = vault::import_save_folder(
+            &game.app_id,
+            Path::new(&source_dir),
+            target_dir.as_deref(),
+        )?;
+
+        if restored {
+            Ok(format!(
+                "Imported and restored saves for {}. Ready to play!",
+                game.name
+            ))
+        } else {
+            Ok(format!(
+                "Imported saves into Vault for {}. Launch once or set the save folder to restore.",
+                game.name
+            ))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn launch_game(app_id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || runner::launch_and_sync(&app_id))
         .await
@@ -167,6 +201,7 @@ fn get_exe_icon(exe_path: String) -> Option<String> {
     windows_icons::get_icon_base64_by_path(&exe_path).ok()
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = config::load_or_create_settings();
@@ -182,6 +217,7 @@ pub fn run() {
             update_game,
             delete_game,
             backup_now,
+            import_save,
             launch_game,
             get_exe_icon
         ])
