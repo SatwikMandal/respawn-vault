@@ -42,13 +42,12 @@ pub fn init_db() -> Result<(), String> {
             custom_save_path TEXT,
             last_played TEXT
         );
-        CREATE TABLE IF NOT EXISTS snapshots (
+       CREATE TABLE IF NOT EXISTS snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             app_id TEXT NOT NULL,
             zip_path TEXT NOT NULL,
             save_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (app_id) REFERENCES games(app_id)
+            created_at TEXT NOT NULL
         );
         ",
     )
@@ -217,6 +216,8 @@ pub fn get_latest_snapshot(app_id: &str) -> Result<Option<Snapshot>, String> {
 
 pub fn delete_game(app_id: &str) -> Result<(), String> {
     let conn = get_conn()?;
+    conn.execute("PRAGMA foreign_keys = OFF;", [])
+        .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM games WHERE app_id = ?1", params![app_id])
         .map_err(|e| e.to_string())?;
     Ok(())

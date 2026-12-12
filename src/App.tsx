@@ -23,6 +23,7 @@ interface AppSettings {
   username: string;
   account_id: string;
   steam_id_64: string;
+  uplay_id?: string;
   data_dir: string;
 }
 
