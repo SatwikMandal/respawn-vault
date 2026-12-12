@@ -326,6 +326,50 @@ button:disabled {
   gap: 8px;
 }
 
+.advanced-toggle {
+  justify-content: flex-start;
+  background: transparent;
+  color: #5b46a8;
+  font-size: 0.82rem;
+  padding: 4px 2px;
+}
+
+.advanced-box {
+  background: #faf8ff;
+  border: 1px solid #e9e3f8;
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.helper-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-chip {
+  background: #ede9fe;
+  color: #4c3d82;
+  font-size: 0.74rem;
+  padding: 5px 9px;
+  border-radius: 999px;
+}
+
+.preset-chip.reset {
+  background: #f1f5f9;
+  color: #475569;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;

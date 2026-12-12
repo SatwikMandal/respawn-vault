@@ -12,10 +12,13 @@ import {
   Trash2,
   Pencil,
   Save,
+  Upload,
   CheckCircle2,
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Wand2,
   X,
-  Upload,
 } from "lucide-react";
 import "./App.css";
 
@@ -35,6 +38,13 @@ interface Game {
   emulator_type: string;
   custom_save_path: string | null;
   last_played: string | null;
+  override_steam_id: string | null;
+  override_uplay_id: string | null;
+}
+
+interface DetectedLegacyIds {
+  steam_id: string | null;
+  uplay_id: string | null;
 }
 
 function App() {
@@ -50,6 +60,9 @@ function App() {
   const [editingGame, setEditingGame] = useState<Game | null>(null);
   const [editName, setEditName] = useState("");
   const [editSavePath, setEditSavePath] = useState("");
+  const [editOverrideSteamId, setEditOverrideSteamId] = useState("");
+  const [editOverrideUplayId, setEditOverrideUplayId] = useState("");
+  const [showAdvancedIds, setShowAdvancedIds] = useState(false);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -186,6 +199,9 @@ function App() {
     setEditingGame(game);
     setEditName(game.name);
     setEditSavePath(game.custom_save_path ?? "");
+    setEditOverrideSteamId(game.override_steam_id ?? "");
+    setEditOverrideUplayId(game.override_uplay_id ?? "");
+    setShowAdvancedIds(Boolean(game.override_steam_id || game.override_uplay_id));
   }
 
   async function pickEditSaveFolder() {
@@ -199,6 +215,35 @@ function App() {
     }
   }
 
+  async function detectOldId(fromFolder: boolean) {
+    const selected = await open({
+      directory: fromFolder,
+      multiple: false,
+      title: fromFolder
+        ? "Select Old Save Folder"
+        : "Select Old Crack Config (.ini / force_steamid.txt)",
+      filters: fromFolder
+        ? undefined
+        : [{ name: "Config Files", extensions: ["ini", "txt"] }],
+    });
+    if (typeof selected !== "string") return;
+
+    try {
+      const res = await invoke<DetectedLegacyIds>("detect_legacy_ids", {
+        path: selected,
+      });
+      if (res.steam_id) setEditOverrideSteamId(res.steam_id);
+      if (res.uplay_id) setEditOverrideUplayId(res.uplay_id);
+      if (res.steam_id || res.uplay_id) {
+        showToast("Detected old ID! Click Save Changes to apply.");
+      } else {
+        showToast("No SteamID or UplayID found in that selection.");
+      }
+    } catch (err) {
+      showToast(`Detection failed: ${err}`);
+    }
+  }
+
   async function handleSaveEdit() {
     if (!editingGame) return;
     try {
@@ -206,6 +251,12 @@ function App() {
         appId: editingGame.app_id,
         name: editName.trim() || editingGame.name,
         customSavePath: editSavePath.trim() ? editSavePath.trim() : null,
+        overrideSteamId: editOverrideSteamId.trim()
+          ? editOverrideSteamId.trim()
+          : null,
+        overrideUplayId: editOverrideUplayId.trim()
+          ? editOverrideUplayId.trim()
+          : null,
       });
       setEditingGame(null);
       await loadAll();
@@ -336,7 +387,7 @@ function App() {
                     </button>
                     <button
                       className="btn-mini"
-                      title="Edit name & save folder"
+                      title="Edit name, save folder & ID overrides"
                       onClick={() => openEditModal(game)}
                     >
                       <Pencil size={15} />
@@ -419,6 +470,90 @@ function App() {
                 </button>
               </div>
             </div>
+
+            <button
+              type="button"
+              className="advanced-toggle"
+              onClick={() => setShowAdvancedIds((prev) => !prev)}
+            >
+              {showAdvancedIds ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              Old Save Won&apos;t Load? (Advanced ID Match)
+            </button>
+
+            {showAdvancedIds && (
+              <div className="advanced-box">
+                <p className="helper-note">
+                  Leave blank for normal use. Only needed if an old pre-Respawn save doesn&apos;t
+                  show up in-game.
+                </p>
+
+                <div className="field-row">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => detectOldId(false)}
+                  >
+                    <Wand2 size={14} /> Pick .ini / .txt
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => detectOldId(true)}
+                  >
+                    <FolderOpen size={14} /> Pick Old Save Folder
+                  </button>
+                </div>
+
+                <div className="preset-row">
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => setEditOverrideSteamId("1638")}
+                  >
+                    CODEX / RUNE (1638)
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => setEditOverrideSteamId("76561197960271872")}
+                  >
+                    Goldberg Default
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-chip reset"
+                    onClick={() => {
+                      setEditOverrideSteamId("");
+                      setEditOverrideUplayId("");
+                    }}
+                  >
+                    Reset to Universal
+                  </button>
+                </div>
+
+                <div className="field">
+                  <label>SteamID64 / AccountId Override</label>
+                  <input
+                    type="text"
+                    placeholder="Blank = use universal SteamID64"
+                    value={editOverrideSteamId}
+                    onChange={(e) => setEditOverrideSteamId(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>UplayID Override (Ubisoft)</label>
+                  <input
+                    type="text"
+                    placeholder="Blank = use universal UplayID"
+                    value={editOverrideUplayId}
+                    onChange={(e) => setEditOverrideUplayId(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="modal-actions">
               <button className="btn-secondary" onClick={() => setEditingGame(null)}>
                 Cancel

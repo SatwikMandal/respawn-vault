@@ -13,6 +13,8 @@ pub struct Game {
     pub emulator_type: String,
     pub custom_save_path: Option<String>,
     pub last_played: Option<String>,
+    pub override_steam_id: Option<String>,
+    pub override_uplay_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,9 +42,11 @@ pub fn init_db() -> Result<(), String> {
             install_dir TEXT NOT NULL,
             emulator_type TEXT NOT NULL,
             custom_save_path TEXT,
-            last_played TEXT
+            last_played TEXT,
+            override_steam_id TEXT,
+            override_uplay_id TEXT
         );
-       CREATE TABLE IF NOT EXISTS snapshots (
+        CREATE TABLE IF NOT EXISTS snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             app_id TEXT NOT NULL,
             zip_path TEXT NOT NULL,
@@ -52,6 +56,11 @@ pub fn init_db() -> Result<(), String> {
         ",
     )
     .map_err(|e| e.to_string())?;
+
+    // Safe migration for existing databases created before per-game ID overrides
+    let _ = conn.execute("ALTER TABLE games ADD COLUMN override_steam_id TEXT", []);
+    let _ = conn.execute("ALTER TABLE games ADD COLUMN override_uplay_id TEXT", []);
+
     Ok(())
 }
 
@@ -59,14 +68,19 @@ pub fn upsert_game(game: &Game) -> Result<(), String> {
     let conn = get_conn()?;
     conn.execute(
         "
-        INSERT INTO games (app_id, name, exe_path, install_dir, emulator_type, custom_save_path)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        INSERT INTO games (
+            app_id, name, exe_path, install_dir, emulator_type, custom_save_path,
+            override_steam_id, override_uplay_id
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
         ON CONFLICT(app_id) DO UPDATE SET
             name = excluded.name,
             exe_path = excluded.exe_path,
             install_dir = excluded.install_dir,
             emulator_type = excluded.emulator_type,
-            custom_save_path = excluded.custom_save_path
+            custom_save_path = excluded.custom_save_path,
+            override_steam_id = COALESCE(excluded.override_steam_id, games.override_steam_id),
+            override_uplay_id = COALESCE(excluded.override_uplay_id, games.override_uplay_id)
         ",
         params![
             game.app_id,
@@ -74,7 +88,9 @@ pub fn upsert_game(game: &Game) -> Result<(), String> {
             game.exe_path,
             game.install_dir,
             game.emulator_type,
-            game.custom_save_path
+            game.custom_save_path,
+            game.override_steam_id,
+            game.override_uplay_id
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -85,7 +101,8 @@ pub fn list_games() -> Result<Vec<Game>, String> {
     let conn = get_conn()?;
     let mut stmt = conn
         .prepare(
-            "SELECT app_id, name, exe_path, install_dir, emulator_type, custom_save_path, last_played
+            "SELECT app_id, name, exe_path, install_dir, emulator_type, custom_save_path,
+                    last_played, override_steam_id, override_uplay_id
              FROM games ORDER BY name ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -100,6 +117,8 @@ pub fn list_games() -> Result<Vec<Game>, String> {
                 emulator_type: row.get(4)?,
                 custom_save_path: row.get(5)?,
                 last_played: row.get(6)?,
+                override_steam_id: row.get(7)?,
+                override_uplay_id: row.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -149,7 +168,8 @@ pub fn get_game(app_id: &str) -> Result<Option<Game>, String> {
     let conn = get_conn()?;
     let mut stmt = conn
         .prepare(
-            "SELECT app_id, name, exe_path, install_dir, emulator_type, custom_save_path, last_played
+            "SELECT app_id, name, exe_path, install_dir, emulator_type, custom_save_path,
+                    last_played, override_steam_id, override_uplay_id
              FROM games WHERE app_id = ?1",
         )
         .map_err(|e| e.to_string())?;
@@ -164,6 +184,8 @@ pub fn get_game(app_id: &str) -> Result<Option<Game>, String> {
                 emulator_type: row.get(4)?,
                 custom_save_path: row.get(5)?,
                 last_played: row.get(6)?,
+                override_steam_id: row.get(7)?,
+                override_uplay_id: row.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -227,11 +249,13 @@ pub fn update_game_meta(
     app_id: &str,
     name: &str,
     custom_save_path: Option<String>,
+    override_steam_id: Option<String>,
+    override_uplay_id: Option<String>,
 ) -> Result<(), String> {
     let conn = get_conn()?;
     conn.execute(
-        "UPDATE games SET name = ?1, custom_save_path = ?2 WHERE app_id = ?3",
-        params![name, custom_save_path, app_id],
+        "UPDATE games SET name = ?1, custom_save_path = ?2, override_steam_id = ?3, override_uplay_id = ?4 WHERE app_id = ?5",
+        params![name, custom_save_path, override_steam_id, override_uplay_id, app_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

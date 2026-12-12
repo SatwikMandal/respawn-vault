@@ -3,6 +3,36 @@ use std::fs;
 use std::path::Path;
 use walkdir::WalkDir;
 
+const STEAM_ID_64_BASE: u64 = 76561197960265728;
+
+/// Builds the effective identity settings for a specific game, applying any per-game
+/// SteamID64 / AccountId or UplayID override (useful for pre-Respawn encrypted saves).
+pub fn effective_settings_for_game(
+    base: &AppSettings,
+    override_steam_id: Option<&str>,
+    override_uplay_id: Option<&str>,
+) -> AppSettings {
+    let mut effective = base.clone();
+
+    if let Some(raw) = override_steam_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(num) = raw.parse::<u64>() {
+            if num >= STEAM_ID_64_BASE {
+                effective.steam_id_64 = num.to_string();
+                effective.account_id = (num - STEAM_ID_64_BASE).to_string();
+            } else {
+                effective.account_id = num.to_string();
+                effective.steam_id_64 = (STEAM_ID_64_BASE + num).to_string();
+            }
+        }
+    }
+
+    if let Some(raw_uplay) = override_uplay_id.map(str::trim).filter(|s| !s.is_empty()) {
+        effective.uplay_id = raw_uplay.to_string();
+    }
+
+    effective
+}
+
 /// Forces the launcher's universal SteamID64 / AccountId / UplayID into the crack's config file
 /// so saves remain compatible across different repacks, cracks, and emulators.
 pub fn patch_steam_id(

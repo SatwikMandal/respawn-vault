@@ -31,6 +31,17 @@ pub struct AppSettings {
     pub data_dir: String,
 }
 
+/// Portable identity stored inside `<data_dir>/vault_identity.json` so your universal IDs
+/// survive a full Windows reinstall when you reconnect your Vault folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VaultIdentity {
+    username: String,
+    account_id: String,
+    steam_id_64: String,
+    #[serde(default = "generate_uplay_id")]
+    uplay_id: String,
+}
+
 /// Tiny pointer directory that always holds settings.json
 pub fn default_app_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -57,6 +68,22 @@ pub fn saves_dir() -> PathBuf {
 
 pub fn db_path() -> PathBuf {
     active_data_dir().join("launcher.db")
+}
+
+fn identity_file_in(dir: &Path) -> PathBuf {
+    dir.join("vault_identity.json")
+}
+
+fn write_vault_identity(dir: &Path, settings: &AppSettings) {
+    let id = VaultIdentity {
+        username: settings.username.clone(),
+        account_id: settings.account_id.clone(),
+        steam_id_64: settings.steam_id_64.clone(),
+        uplay_id: settings.uplay_id.clone(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&id) {
+        let _ = fs::write(identity_file_in(dir), json);
+    }
 }
 
 /// Resolves a stored snapshot `zip_path` (either portable relative path like
@@ -87,6 +114,11 @@ pub fn ensure_directories() -> Result<(), String> {
     let data_dir = active_data_dir();
     fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(data_dir.join("Vault")).map_err(|e| e.to_string())?;
+    if !identity_file_in(&data_dir).exists() {
+        if let Ok(settings) = load_or_create_settings() {
+            write_vault_identity(&data_dir, &settings);
+        }
+    }
     Ok(())
 }
 
@@ -115,7 +147,6 @@ pub fn load_or_create_settings() -> Result<AppSettings, String> {
         data_dir: default_data_dir_str(),
     };
 
-    
     save_settings(&settings)?;
     Ok(settings)
 }
@@ -156,7 +187,8 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Switches the active data directory, creates Vault/, and migrates launcher.db + Vault snapshots.
+/// Switches the active data directory, creates Vault/, migrates launcher.db + Vault snapshots,
+/// and adopts an existing `vault_identity.json` if connecting to a Vault from a previous OS install.
 pub fn update_data_dir(new_dir: &str) -> Result<AppSettings, String> {
     let old_data_dir = active_data_dir();
     let old_db = db_path();
@@ -177,7 +209,23 @@ pub fn update_data_dir(new_dir: &str) -> Result<AppSettings, String> {
 
     let mut settings = load_or_create_settings()?;
     settings.data_dir = new_dir.to_string();
-    save_settings(&settings)?;
 
+    // If the target Vault already has a vault_identity.json (e.g. after a Windows reinstall),
+    // adopt those original IDs so all existing encrypted saves keep working!
+    let target_identity = identity_file_in(new_path);
+    if target_identity.exists() {
+        if let Ok(content) = fs::read_to_string(&target_identity) {
+            if let Ok(existing_id) = serde_json::from_str::<VaultIdentity>(&content) {
+                settings.username = existing_id.username;
+                settings.account_id = existing_id.account_id;
+                settings.steam_id_64 = existing_id.steam_id_64;
+                settings.uplay_id = existing_id.uplay_id;
+            }
+        }
+    } else {
+        write_vault_identity(new_path, &settings);
+    }
+
+    save_settings(&settings)?;
     Ok(settings)
 }

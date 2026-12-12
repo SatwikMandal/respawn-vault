@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 /// Full launch lifecycle:
-/// 1. Patch crack SteamID
+/// 1. Patch crack SteamID/UplayID (honoring any per-game override for pre-Respawn saves)
 /// 2. Restore latest Vault save if missing/outdated (without clobbering newer local saves)
 /// 3. Launch the game and watch the full process tree + install directory
 /// 4. Auto-discover save folder on exit if missing/unused, then backup into the Vault
@@ -15,11 +15,16 @@ pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
     let game = db::get_game(app_id)?
         .ok_or_else(|| format!("Game '{}' not found in library.", app_id))?;
 
-    let settings = config::load_or_create_settings()?;
+    let base_settings = config::load_or_create_settings()?;
+    let effective_settings = patcher::effective_settings_for_game(
+        &base_settings,
+        game.override_steam_id.as_deref(),
+        game.override_uplay_id.as_deref(),
+    );
     let install_dir = Path::new(&game.install_dir);
 
-    // 1. Ensure universal SteamID is patched before launch
-    if let Ok(msg) = patcher::patch_steam_id(install_dir, &game.emulator_type, &settings) {
+    // 1. Ensure universal (or per-game override) ID is patched before launch
+    if let Ok(msg) = patcher::patch_steam_id(install_dir, &game.emulator_type, &effective_settings) {
         println!("[RespawnVault] {}", msg);
     }
 
@@ -83,7 +88,13 @@ pub fn launch_and_sync(app_id: &str) -> Result<String, String> {
                 "[RespawnVault] Runtime tracker discovered save folder: {}",
                 found_str
             );
-            let _ = db::update_game_meta(&game.app_id, &game.name, Some(found_str));
+            let _ = db::update_game_meta(
+                &game.app_id,
+                &game.name,
+                Some(found_str),
+                game.override_steam_id.clone(),
+                game.override_uplay_id.clone(),
+            );
             active_save_dir = Some(found_dir);
             auto_detected = true;
         }

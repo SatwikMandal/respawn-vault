@@ -43,13 +43,22 @@ fn add_game(
     let install_dir = detector::resolve_game_root(exe);
 
     let detected = detector::detect_game(&install_dir);
-    let settings = config::load_or_create_settings()?;
+    let base_settings = config::load_or_create_settings()?;
+    let existing = db::get_game(&detected.app_id)?;
 
-    if let Ok(msg) = patcher::patch_steam_id(&install_dir, &detected.emulator_type, &settings) {
+    let override_steam_id = existing.as_ref().and_then(|g| g.override_steam_id.clone());
+    let override_uplay_id = existing.as_ref().and_then(|g| g.override_uplay_id.clone());
+    let effective_settings = patcher::effective_settings_for_game(
+        &base_settings,
+        override_steam_id.as_deref(),
+        override_uplay_id.as_deref(),
+    );
+
+    if let Ok(msg) =
+        patcher::patch_steam_id(&install_dir, &detected.emulator_type, &effective_settings)
+    {
         println!("[RespawnVault] {}", msg);
     }
-
-    let existing = db::get_game(&detected.app_id)?;
 
     let resolved_save_path = if custom_save_path.is_some() {
         custom_save_path
@@ -88,6 +97,8 @@ fn add_game(
         emulator_type: detected.emulator_type,
         custom_save_path: resolved_save_path,
         last_played: None,
+        override_steam_id,
+        override_uplay_id,
     };
 
     db::upsert_game(&game)?;
@@ -125,8 +136,34 @@ fn update_game(
     app_id: String,
     name: String,
     custom_save_path: Option<String>,
+    override_steam_id: Option<String>,
+    override_uplay_id: Option<String>,
 ) -> Result<(), String> {
-    db::update_game_meta(&app_id, &name, custom_save_path)
+    db::update_game_meta(
+        &app_id,
+        &name,
+        custom_save_path,
+        override_steam_id.clone(),
+        override_uplay_id.clone(),
+    )?;
+
+    // Immediately re-patch the game's crack config if an ID override was updated
+    if let Ok(Some(game)) = db::get_game(&app_id) {
+        if let Ok(base_settings) = config::load_or_create_settings() {
+            let effective = patcher::effective_settings_for_game(
+                &base_settings,
+                override_steam_id.as_deref(),
+                override_uplay_id.as_deref(),
+            );
+            let _ = patcher::patch_steam_id(
+                Path::new(&game.install_dir),
+                &game.emulator_type,
+                &effective,
+            );
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -161,32 +198,72 @@ async fn import_save(app_id: String, source_dir: String) -> Result<String, Strin
         let game = db::get_game(&app_id)?
             .ok_or_else(|| "Game not found.".to_string())?;
 
+        let source_path = Path::new(&source_dir);
+
+        // Auto-detect an old SteamID64 or Uplay UUID embedded in the imported folder structure
+        let (detected_steam, detected_uplay) = vault::detect_ids_in_folder(source_path);
+        let new_steam = game.override_steam_id.clone().or(detected_steam.clone());
+        let new_uplay = game.override_uplay_id.clone().or(detected_uplay.clone());
+        let matched_legacy_id = (game.override_steam_id.is_none() && detected_steam.is_some())
+            || (game.override_uplay_id.is_none() && detected_uplay.is_some());
+
+        if matched_legacy_id {
+            let _ = db::update_game_meta(
+                &game.app_id,
+                &game.name,
+                game.custom_save_path.clone(),
+                new_steam.clone(),
+                new_uplay.clone(),
+            );
+            if let Ok(base_settings) = config::load_or_create_settings() {
+                let effective = patcher::effective_settings_for_game(
+                    &base_settings,
+                    new_steam.as_deref(),
+                    new_uplay.as_deref(),
+                );
+                let _ = patcher::patch_steam_id(
+                    Path::new(&game.install_dir),
+                    &game.emulator_type,
+                    &effective,
+                );
+            }
+        }
+
         let target_dir = game
             .custom_save_path
             .as_ref()
             .map(PathBuf::from)
             .or_else(|| detector::resolve_emulator_save_path(&game.emulator_type, &game.app_id));
 
-        let restored = vault::import_save_folder(
-            &game.app_id,
-            Path::new(&source_dir),
-            target_dir.as_deref(),
-        )?;
+        let restored = vault::import_save_folder(&game.app_id, source_path, target_dir.as_deref())?;
+
+        let id_note = if let Some(sid) = detected_steam {
+            format!(" Matched legacy SteamID {}.", sid)
+        } else if let Some(uid) = detected_uplay {
+            format!(" Matched legacy UplayID {}.", uid)
+        } else {
+            String::new()
+        };
 
         if restored {
             Ok(format!(
-                "Imported and restored saves for {}. Ready to play!",
-                game.name
+                "Imported and restored saves for {}.{} Ready to play!",
+                game.name, id_note
             ))
         } else {
             Ok(format!(
-                "Imported saves into Vault for {}. Launch once or set the save folder to restore.",
-                game.name
+                "Imported saves into Vault for {}.{} Launch once or set the save folder to restore.",
+                game.name, id_note
             ))
         }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn detect_legacy_ids(path: String) -> vault::DetectedLegacyIds {
+    vault::extract_ids_from_path(Path::new(&path))
 }
 
 #[tauri::command]
@@ -201,7 +278,6 @@ fn get_exe_icon(exe_path: String) -> Option<String> {
     windows_icons::get_icon_base64_by_path(&exe_path).ok()
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = config::load_or_create_settings();
@@ -218,6 +294,7 @@ pub fn run() {
             delete_game,
             backup_now,
             import_save,
+            detect_legacy_ids,
             launch_game,
             get_exe_icon
         ])
